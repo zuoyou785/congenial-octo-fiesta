@@ -1,0 +1,837 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Muse 飞行模拟器</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { width:100%; height:100%; overflow:hidden; background:#0b1e3a; font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
+  #game { position:fixed; inset:0; width:100%; height:100%; display:block; }
+  .overlay { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    background:rgba(6,18,38,.55); color:#fff; text-align:center; padding:20px; z-index:10; }
+  .overlay h1 { font-size:clamp(28px,7vw,46px); letter-spacing:2px; text-shadow:0 3px 14px rgba(0,0,0,.6); }
+  .overlay h2 { font-size:clamp(24px,6vw,38px); margin-bottom:10px; }
+  .overlay p { margin:8px 0; font-size:clamp(13px,3.6vw,16px); line-height:1.7; color:#dbeafe; max-width:520px; }
+  .btn { margin-top:18px; padding:14px 44px; font-size:19px; font-weight:700; color:#082f49; background:linear-gradient(180deg,#7dd3fc,#38bdf8);
+    border:none; border-radius:999px; box-shadow:0 6px 20px rgba(56,189,248,.45); cursor:pointer; }
+  .btn:active { transform:scale(.96); }
+  .hidden { display:none !important; }
+  #muteBtn { position:fixed; top:calc(10px + env(safe-area-inset-top)); right:12px; z-index:20; width:42px; height:42px;
+    border-radius:50%; border:1px solid rgba(255,255,255,.5); background:rgba(8,25,50,.55); color:#fff; font-size:19px; cursor:pointer; }
+  /* 油门滑杆（右侧竖向） */
+  #throttleWrap { position:fixed; right:calc(14px + env(safe-area-inset-right)); bottom:calc(86px + env(safe-area-inset-bottom));
+    width:46px; height:min(38vh,260px); z-index:15; display:flex; flex-direction:column; align-items:center; gap:6px; }
+  #throttleWrap .lab { color:#fff; font-size:12px; text-shadow:0 1px 4px #000; }
+  #throttleTrack { position:relative; flex:1; width:30px; border-radius:15px; background:rgba(8,25,50,.55);
+    border:1px solid rgba(255,255,255,.55); overflow:hidden; touch-action:none; }
+  #throttleFill { position:absolute; left:0; right:0; bottom:0; height:0%; background:linear-gradient(180deg,#fbbf24,#f97316); }
+  #throttleKnob { position:absolute; left:50%; bottom:0%; width:38px; height:22px; margin-left:-19px; transform:translateY(50%);
+    border-radius:8px; background:#fff; box-shadow:0 2px 8px rgba(0,0,0,.5); pointer-events:none; }
+  /* 虚拟摇杆（左侧） */
+  #stickBase { position:fixed; left:calc(22px + env(safe-area-inset-left)); bottom:calc(70px + env(safe-area-inset-bottom));
+    width:118px; height:118px; border-radius:50%; border:1.5px solid rgba(255,255,255,.55);
+    background:rgba(8,25,50,.35); z-index:15; touch-action:none; }
+  #stickKnob { position:absolute; left:50%; top:50%; width:50px; height:50px; margin:-25px 0 0 -25px; border-radius:50%;
+    background:rgba(255,255,255,.85); box-shadow:0 3px 10px rgba(0,0,0,.45); pointer-events:none; }
+  #stickBase .lab { position:absolute; left:0; right:0; bottom:-20px; text-align:center; color:#fff; font-size:12px; text-shadow:0 1px 4px #000; }
+  .credit { margin-top:16px; font-size:12px; color:#93c5fd; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<button id="muteBtn" aria-label="静音">🔊</button>
+
+<div id="stickBase"><div id="stickKnob"></div><div class="lab">方向</div></div>
+<div id="throttleWrap">
+  <div class="lab">油门</div>
+  <div id="throttleTrack"><div id="throttleFill"></div><div id="throttleKnob"></div></div>
+  <div class="lab" id="throttlePct">0%</div>
+</div>
+
+<div class="overlay" id="startScreen">
+  <h1>✈️ Muse 飞行模拟器</h1>
+  <p>推满油门，从跑道起飞！穿过空中的发光圆环得分并加时，连穿有连击加成。<br>
+     速度太低会失速坠毁；想收官就对准跑道平稳降落，有额外奖励。</p>
+  <p>📱 左侧摇杆控制方向，右侧滑杆控制油门<br>
+     ⌨️ W/S 油门 · A/D 或 ←/→ 转弯 · ↑/↓ 俯仰 · 空格拉起</p>
+  <p id="bestLine">最高分：0</p>
+  <button class="btn" id="startBtn">开始飞行</button>
+  <div class="credit">Cameron × Muse 制作</div>
+</div>
+
+<div class="overlay hidden" id="endScreen">
+  <h2 id="endTitle">飞行结束</h2>
+  <p id="endDetail"></p>
+  <p id="endBest"></p>
+  <button class="btn" id="againBtn">再飞一次</button>
+  <div class="credit">Cameron × Muse 制作</div>
+</div>
+
+<script>
+'use strict';
+(function () {
+  // ---------- 基础工具（全部做有限值保护） ----------
+  function clamp(v, lo, hi) { v = Number(v); if (!isFinite(v)) v = lo; return v < lo ? lo : (v > hi ? hi : v); }
+  function lerp(a, b, t) { return a + (b - a) * clamp(t, 0, 1); }
+  function safeDiv(a, b, fallback) { return (isFinite(a) && isFinite(b) && Math.abs(b) > 1e-9) ? a / b : (fallback || 0); }
+  var DEG = Math.PI / 180;
+
+  var canvas = document.getElementById('game');
+  var ctx = canvas.getContext('2d');
+  var W = 0, H = 0, DPR = 1;
+
+  function resize() {
+    DPR = clamp(window.devicePixelRatio || 1, 1, 2);
+    W = Math.max(1, window.innerWidth || 1);
+    H = Math.max(1, window.innerHeight || 1);
+    canvas.width = Math.round(W * DPR);
+    canvas.height = Math.round(H * DPR);
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', resize);
+  resize();
+
+  // ---------- 最高分（localStorage 容错） ----------
+  var store = {
+    get: function () { try { return Math.max(0, parseInt(localStorage.getItem('museFlightBest'), 10) || 0); } catch (e) { return 0; } },
+    set: function (v) { try { localStorage.setItem('museFlightBest', String(v)); } catch (e) {} }
+  };
+  var best = store.get();
+
+  // ---------- 游戏状态 ----------
+  // 世界坐标：x 向东，z 向北，y 高度（米）。跑道沿 z 轴，中心 x=0，z 从 -60 到 240，宽 30。
+  var RUNWAY = { halfW: 15, z0: -60, z1: 240 };
+  var S = null;
+
+  function newGame() {
+    return {
+      mode: 'menu',            // menu | fly | end
+      x: 0, z: -40, y: 0,      // 位置
+      heading: 0,              // 弧度，0 = 向北(+z)
+      pitch: 0,                // 弧度，正 = 抬头
+      roll: 0,                 // 弧度，正 = 右倾
+      speed: 0,                // m/s
+      throttle: 0,             // 0..1
+      vy: 0,
+      airborne: false,
+      timeLeft: 90,
+      score: 0, rings: 0, combo: 0, maxCombo: 0,
+      ringsList: [],
+      msg: '', msgT: 0,
+      warn: '',
+      endReason: '', landed: false,
+      elapsed: 0
+    };
+  }
+  S = newGame();
+
+  function spawnRing(aheadDist) {
+    // 在飞机前方扇形区域生成圆环
+    var dist = aheadDist || (260 + Math.random() * 220);
+    var ang = S.heading + (Math.random() - 0.5) * 0.9;
+    var alt = clamp(S.y + (Math.random() - 0.35) * 90, 35, 260);
+    S.ringsList.push({
+      x: S.x + Math.sin(ang) * dist,
+      z: S.z + Math.cos(ang) * dist,
+      y: alt,
+      r: 16,
+      passed: false,
+      prevFwd: null,
+      hue: 45 + Math.random() * 20
+    });
+  }
+  function ensureRings() {
+    while (S.ringsList.length < 5) spawnRing(280 + S.ringsList.length * 240);
+  }
+
+  // ---------- 输入 ----------
+  var keys = {};
+  window.addEventListener('keydown', function (e) {
+    keys[e.code] = true;
+    if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].indexOf(e.code) >= 0) e.preventDefault();
+    initAudio();
+  });
+  window.addEventListener('keyup', function (e) { keys[e.code] = false; });
+
+  var stick = { active: false, dx: 0, dy: 0, id: null };
+  var stickBase = document.getElementById('stickBase');
+  var stickKnob = document.getElementById('stickKnob');
+  function stickMove(e) {
+    var rect = stickBase.getBoundingClientRect();
+    var cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+    var dx = safeDiv(e.clientX - cx, rect.width / 2), dy = safeDiv(e.clientY - cy, rect.height / 2);
+    var len = Math.sqrt(dx * dx + dy * dy);
+    if (len > 1) { dx = safeDiv(dx, len); dy = safeDiv(dy, len); }
+    stick.dx = clamp(dx, -1, 1); stick.dy = clamp(dy, -1, 1);
+    stickKnob.style.transform = 'translate(' + (stick.dx * 34) + 'px,' + (stick.dy * 34) + 'px)';
+  }
+  stickBase.addEventListener('pointerdown', function (e) {
+    stick.active = true; stick.id = e.pointerId;
+    try { stickBase.setPointerCapture(e.pointerId); } catch (err) {}
+    stickMove(e); initAudio(); e.preventDefault();
+  });
+  stickBase.addEventListener('pointermove', function (e) { if (stick.active && e.pointerId === stick.id) stickMove(e); });
+  function stickEnd(e) {
+    if (e.pointerId !== stick.id) return;
+    stick.active = false; stick.dx = 0; stick.dy = 0; stick.id = null;
+    stickKnob.style.transform = 'translate(0px,0px)';
+  }
+  stickBase.addEventListener('pointerup', stickEnd);
+  stickBase.addEventListener('pointercancel', stickEnd);
+
+  // 屏幕拖动也可控制（非摇杆/滑杆区域）
+  var drag = { active: false, id: null, lx: 0, ly: 0, dx: 0, dy: 0 };
+  canvas.addEventListener('pointerdown', function (e) {
+    drag.active = true; drag.id = e.pointerId; drag.lx = e.clientX; drag.ly = e.clientY; drag.dx = 0; drag.dy = 0;
+    initAudio();
+  });
+  canvas.addEventListener('pointermove', function (e) {
+    if (!drag.active || e.pointerId !== drag.id) return;
+    drag.dx = clamp(drag.dx + (e.clientX - drag.lx) / 90, -1, 1);
+    drag.dy = clamp(drag.dy + (e.clientY - drag.ly) / 90, -1, 1);
+    drag.lx = e.clientX; drag.ly = e.clientY;
+  });
+  function dragEnd(e) { if (e.pointerId === drag.id) { drag.active = false; drag.dx = 0; drag.dy = 0; drag.id = null; } }
+  canvas.addEventListener('pointerup', dragEnd);
+  canvas.addEventListener('pointercancel', dragEnd);
+
+  var throttleTrack = document.getElementById('throttleTrack');
+  var throttleFill = document.getElementById('throttleFill');
+  var throttleKnob = document.getElementById('throttleKnob');
+  var throttlePct = document.getElementById('throttlePct');
+  var thrDrag = { active: false, id: null };
+  function setThrottle(v) {
+    S.throttle = clamp(v, 0, 1);
+    var pct = Math.round(S.throttle * 100);
+    throttleFill.style.height = pct + '%';
+    throttleKnob.style.bottom = pct + '%';
+    throttlePct.textContent = pct + '%';
+  }
+  function throttleFromEvent(e) {
+    var rect = throttleTrack.getBoundingClientRect();
+    setThrottle(1 - safeDiv(e.clientY - rect.top, Math.max(1, rect.height)));
+  }
+  throttleTrack.addEventListener('pointerdown', function (e) {
+    thrDrag.active = true; thrDrag.id = e.pointerId;
+    try { throttleTrack.setPointerCapture(e.pointerId); } catch (err) {}
+    throttleFromEvent(e); initAudio(); e.preventDefault();
+  });
+  throttleTrack.addEventListener('pointermove', function (e) { if (thrDrag.active && e.pointerId === thrDrag.id) throttleFromEvent(e); });
+  function thrEnd(e) { if (e.pointerId === thrDrag.id) { thrDrag.active = false; thrDrag.id = null; } }
+  throttleTrack.addEventListener('pointerup', thrEnd);
+  throttleTrack.addEventListener('pointercancel', thrEnd);
+
+  document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  document.addEventListener('touchmove', function (e) { e.preventDefault(); }, { passive: false });
+
+  // ---------- 音频（WebAudio 合成） ----------
+  var AC = null, engineOsc = null, engineGain = null, muted = false;
+  function initAudio() {
+    if (AC) { if (AC.state === 'suspended' && AC.resume) AC.resume(); return; }
+    try {
+      var Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      AC = new Ctx();
+      engineOsc = AC.createOscillator();
+      engineOsc.type = 'sawtooth';
+      engineOsc.frequency.value = 55;
+      var filter = AC.createBiquadFilter();
+      filter.type = 'lowpass'; filter.frequency.value = 420;
+      engineGain = AC.createGain(); engineGain.gain.value = 0;
+      engineOsc.connect(filter); filter.connect(engineGain); engineGain.connect(AC.destination);
+      engineOsc.start();
+    } catch (e) { AC = null; }
+  }
+  function beep(freq, dur, type, vol) {
+    if (!AC || muted) return;
+    try {
+      var o = AC.createOscillator(), g = AC.createGain();
+      o.type = type || 'sine'; o.frequency.value = freq;
+      g.gain.setValueAtTime(vol || 0.18, AC.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, AC.currentTime + dur);
+      o.connect(g); g.connect(AC.destination);
+      o.start(); o.stop(AC.currentTime + dur + 0.02);
+    } catch (e) {}
+  }
+  function updateEngineSound() {
+    if (!AC || !engineOsc) return;
+    try {
+      var on = (S.mode === 'fly' && !muted);
+      engineOsc.frequency.value = 50 + S.throttle * 130 + S.speed * 0.35;
+      engineGain.gain.value = on ? 0.015 + S.throttle * 0.055 : 0;
+    } catch (e) {}
+  }
+  var muteBtn = document.getElementById('muteBtn');
+  muteBtn.addEventListener('click', function () {
+    muted = !muted;
+    muteBtn.textContent = muted ? '🔇' : '🔊';
+    initAudio();
+  });
+
+  // ---------- 物理 ----------
+  function endGame(reason, landed) {
+    S.mode = 'end'; S.endReason = reason; S.landed = !!landed;
+    if (landed) S.score += 300;
+    if (S.score > best) { best = S.score; store.set(best); }
+    beep(landed ? 880 : 140, 0.5, landed ? 'sine' : 'sawtooth', 0.2);
+    showEnd();
+  }
+
+  function step(dt) {
+    dt = clamp(dt, 0, 0.05);
+    if (S.mode !== 'fly') { updateEngineSound(); return; }
+    S.elapsed += dt;
+    S.timeLeft -= dt;
+    if (S.msgT > 0) S.msgT -= dt;
+
+    // 油门键盘
+    if (keys['KeyW']) setThrottle(S.throttle + dt * 0.7);
+    if (keys['KeyS']) setThrottle(S.throttle - dt * 0.7);
+
+    // 俯仰/滚转输入：摇杆 + 拖动 + 键盘
+    var pitchIn = 0, rollIn = 0;
+    if (stick.active) { rollIn += stick.dx; pitchIn += -stick.dy; }   // 摇杆上推 = 抬头
+    if (drag.active) { rollIn += drag.dx; pitchIn += -drag.dy; }
+    if (keys['ArrowLeft'] || keys['KeyA']) rollIn -= 1;
+    if (keys['ArrowRight'] || keys['KeyD']) rollIn += 1;
+    if (keys['ArrowUp']) pitchIn += 1;
+    if (keys['ArrowDown']) pitchIn -= 1;
+    if (keys['Space']) pitchIn += 1;
+    pitchIn = clamp(pitchIn, -1, 1); rollIn = clamp(rollIn, -1, 1);
+
+    var targetRoll = rollIn * 55 * DEG;
+    S.roll = lerp(S.roll, targetRoll, dt * 4);
+    var targetPitch = pitchIn * 26 * DEG;
+    S.pitch = lerp(S.pitch, targetPitch, dt * 3);
+
+    // 速度：推力 - 阻力 - 爬升分量
+    var thrust = S.throttle * 17;
+    var dragAcc = S.speed * 0.09 + S.speed * Math.abs(S.speed) * 0.0016;
+    var gravityAlong = Math.sin(S.pitch) * 9.8;
+    S.speed = clamp(S.speed + (thrust - dragAcc - gravityAlong) * dt, 0, 95);
+
+    // 转弯：滚转产生航向变化（速度越快转弯半径越大）
+    if (S.airborne && S.speed > 5) {
+      S.heading += safeDiv(Math.tan(S.roll) * 9.8, Math.max(18, S.speed)) * dt;
+    }
+    // 地面滑行时可微调方向
+    if (!S.airborne && S.speed > 3) S.heading += rollIn * 0.25 * dt;
+
+    // 升力与垂直速度
+    var stallSpeed = 24;
+    var liftOk = S.speed >= stallSpeed;
+    if (!S.airborne) {
+      S.y = 0; S.vy = 0;
+      if (liftOk && S.pitch > 4 * DEG) {
+        S.airborne = true;
+        S.msg = '起飞！穿过发光圆环得分'; S.msgT = 2.5;
+        beep(660, 0.18, 'sine', 0.15);
+      }
+    }
+    if (S.airborne) {
+      var climb = Math.sin(S.pitch) * S.speed;
+      if (!liftOk) {
+        // 失速：机头下坠、快速掉高
+        S.pitch = lerp(S.pitch, -22 * DEG, dt * 2);
+        climb = -14 - (stallSpeed - S.speed) * 0.9;
+        S.warn = '⚠️ 失速！推油门并压低机头加速';
+      } else {
+        S.warn = S.speed < stallSpeed + 6 ? '速度偏低，注意失速' : '';
+        // 低速自然下沉（方便降落进近，也让慢飞有代价）
+        climb -= clamp((38 - S.speed) * 0.12, 0, 4);
+      }
+      S.vy = climb;
+      S.y += S.vy * dt;
+    } else {
+      S.warn = (S.throttle > 0.5 && S.speed > 10 && S.speed < stallSpeed) ? '加速中…速度够了拉起机头（↑/摇杆上推）' : '';
+    }
+
+    // 水平位移
+    S.x += Math.sin(S.heading) * S.speed * dt;
+    S.z += Math.cos(S.heading) * S.speed * dt;
+    S.y = clamp(S.y, -5, 600);
+    if (S.y >= 600) S.pitch = Math.min(S.pitch, 0);
+
+    // 触地判定
+    if (S.airborne && S.y <= 0) {
+      S.y = 0;
+      var onRunway = Math.abs(S.x) <= RUNWAY.halfW + 6 && S.z >= RUNWAY.z0 - 10 && S.z <= RUNWAY.z1 + 10;
+      var headingAligned = Math.abs(Math.sin(S.heading)) < 0.35; // 大致沿跑道方向（南北向）
+      if (onRunway && headingAligned && S.speed <= 58 && S.vy >= -7) {
+        endGame('平稳降落跑道，奖励 +300 分！', true);
+        return;
+      }
+      endGame(onRunway ? '降落太重/太快，飞机损坏了' : '撞到地面了', false);
+      return;
+    }
+    // 地面滑出跑道尽头还没起飞
+    if (!S.airborne && S.z > RUNWAY.z1 + 260 && S.speed > 5) {
+      endGame('冲出跑道尽头还没拉起来', false);
+      return;
+    }
+
+    // 圆环判定：相对坐标，前向距离穿过 0 时看横向/高度偏差
+    var sinH = Math.sin(S.heading), cosH = Math.cos(S.heading);
+    for (var i = S.ringsList.length - 1; i >= 0; i--) {
+      var r = S.ringsList[i];
+      var dx = r.x - S.x, dz = r.z - S.z;
+      var fwd = dx * sinH + dz * cosH;          // 前方为正
+      var right = dx * cosH - dz * sinH;
+      if (r.prevFwd !== null && r.prevFwd > 0 && fwd <= 0 && !r.passed) {
+        r.passed = true;
+        var dy = r.y - S.y;
+        var off = Math.sqrt(right * right + dy * dy);
+        if (off <= r.r) {
+          S.combo += 1;
+          S.maxCombo = Math.max(S.maxCombo, S.combo);
+          var gain = 100 + (S.combo - 1) * 50;
+          S.score += gain; S.rings += 1;
+          S.timeLeft += 5;
+          S.msg = '穿环 +' + gain + ' 分 · +5 秒' + (S.combo > 1 ? ' · ' + S.combo + ' 连击！' : '');
+          S.msgT = 2;
+          beep(880 + S.combo * 60, 0.16, 'sine', 0.2);
+          setTimeout(function () { beep(1320, 0.14, 'sine', 0.15); }, 90);
+        } else if (off <= r.r * 2.2) {
+          S.combo = 0;
+          S.msg = '擦边错过圆环…'; S.msgT = 1.6;
+          beep(300, 0.18, 'triangle', 0.14);
+        }
+      }
+      r.prevFwd = fwd;
+      // 太远/已在身后很远则移除补新
+      var dist2 = dx * dx + dz * dz;
+      if (fwd < -120 || dist2 > 1600 * 1600) S.ringsList.splice(i, 1);
+    }
+    ensureRings();
+
+    if (S.timeLeft <= 0) {
+      S.timeLeft = 0;
+      endGame('时间到！想多飞就多穿环加时', false);
+      return;
+    }
+    updateEngineSound();
+  }
+
+  // ---------- 渲染 ----------
+  var clouds = [];
+  for (var ci = 0; ci < 26; ci++) clouds.push({ x: (Math.random() - 0.5) * 2400, z: (Math.random() - 0.5) * 2400, y: 120 + Math.random() * 160, s: 30 + Math.random() * 60 });
+  var buildings = [];
+  for (var bi = 0; bi < 70; bi++) {
+    var bx = (Math.random() < 0.5 ? -1 : 1) * (90 + Math.random() * 520);
+    buildings.push({ x: bx, z: -200 + Math.random() * 1500, w: 18 + Math.random() * 26, h: 14 + Math.random() * 55 });
+  }
+
+  // 世界点 -> 屏幕点（伪3D投影），返回 null 表示在身后/太近
+  function project(wx, wy, wz) {
+    var dx = wx - S.x, dz = wz - S.z;
+    var sinH = Math.sin(S.heading), cosH = Math.cos(S.heading);
+    var fwd = dx * sinH + dz * cosH;
+    var right = dx * cosH - dz * sinH;
+    if (!isFinite(fwd) || fwd < 4) return null;
+    var focal = H * 0.95;
+    var scale = safeDiv(focal, fwd);
+    var horizonY = H * 0.52 + Math.sin(S.pitch) * H * 0.55;
+    return {
+      x: W / 2 + right * scale,
+      y: horizonY - (wy - S.y) * scale,
+      scale: scale, fwd: fwd, right: right
+    };
+  }
+
+  function draw() {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    var horizonY = clamp(H * 0.52 + Math.sin(S.pitch) * H * 0.55, -H * 0.4, H * 1.4);
+
+    // 整体滚转（绕屏幕中心小角度旋转，变换每帧重置，不累积）
+    ctx.save();
+    ctx.translate(W / 2, H / 2);
+    ctx.rotate(clamp(-S.roll * 0.45, -0.6, 0.6));
+    ctx.translate(-W / 2, -H / 2);
+
+    // 天空
+    var sky = ctx.createLinearGradient(0, -H * 0.3, 0, Math.max(1, horizonY));
+    sky.addColorStop(0, '#1d4ed8'); sky.addColorStop(0.55, '#38bdf8'); sky.addColorStop(1, '#bae6fd');
+    ctx.fillStyle = sky;
+    ctx.fillRect(-W * 0.3, -H * 0.4, W * 1.6, horizonY + H * 0.4);
+
+    // 太阳
+    var sunX = W * 0.78 - Math.sin(S.heading) * W * 0.15;
+    var sunY = horizonY - H * 0.34;
+    var sunGrad = ctx.createRadialGradient(sunX, sunY, 4, sunX, sunY, 90);
+    sunGrad.addColorStop(0, 'rgba(255,240,180,0.95)');
+    sunGrad.addColorStop(0.35, 'rgba(253,224,71,0.55)');
+    sunGrad.addColorStop(1, 'rgba(253,224,71,0)');
+    ctx.fillStyle = sunGrad;
+    ctx.beginPath(); ctx.arc(sunX, sunY, 90, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fef9c3';
+    ctx.beginPath(); ctx.arc(sunX, sunY, 26, 0, Math.PI * 2); ctx.fill();
+
+    // 远山
+    ctx.fillStyle = 'rgba(71,105,160,0.75)';
+    ctx.beginPath();
+    ctx.moveTo(-W * 0.3, horizonY);
+    var seed = Math.floor(S.heading / (Math.PI * 2) * 40);
+    for (var mx = -0.3; mx <= 1.31; mx += 0.08) {
+      var mh = 26 + 34 * Math.abs(Math.sin((mx * 9 + S.heading * 2.2) * 1.7)) + 14 * Math.sin(mx * 23 + seed);
+      ctx.lineTo(W * mx, horizonY - Math.max(8, mh));
+    }
+    ctx.lineTo(W * 1.3, horizonY);
+    ctx.closePath(); ctx.fill();
+
+    // 地面
+    var gnd = ctx.createLinearGradient(0, horizonY, 0, H * 1.3);
+    gnd.addColorStop(0, '#4ade80'); gnd.addColorStop(0.4, '#22c55e'); gnd.addColorStop(1, '#15803d');
+    ctx.fillStyle = gnd;
+    ctx.fillRect(-W * 0.3, horizonY, W * 1.6, H * 1.3 - horizonY + H * 0.3);
+
+    // 地面网格（透视线，带来速度感）
+    ctx.strokeStyle = 'rgba(255,255,255,0.20)';
+    ctx.lineWidth = 1;
+    var gridStep = 60;
+    var baseGX = Math.round(S.x / gridStep) * gridStep;
+    var baseGZ = Math.round(S.z / gridStep) * gridStep;
+    var gi, p1, p2;
+    for (gi = -8; gi <= 8; gi++) {
+      p1 = project(baseGX + gi * gridStep, 0, baseGZ - gridStep);
+      p2 = project(baseGX + gi * gridStep, 0, baseGZ + gridStep * 14);
+      if (p1 && p2) { ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke(); }
+      p1 = project(baseGX - gridStep * 8, 0, baseGZ + gi * gridStep + gridStep * 4);
+      p2 = project(baseGX + gridStep * 8, 0, baseGZ + gi * gridStep + gridStep * 4);
+      if (p1 && p2) { ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke(); }
+    }
+
+    // 城市建筑（简单方块）
+    for (var i = 0; i < buildings.length; i++) {
+      var b = buildings[i];
+      var bp = project(b.x, 0, b.z);
+      if (!bp || bp.fwd > 1100) continue;
+      var bw = clamp(b.w * bp.scale, 1, 220);
+      var bh = clamp(b.h * bp.scale, 1, 320);
+      if (bp.x < -bw || bp.x > W + bw) continue;
+      ctx.fillStyle = 'rgba(100,116,139,0.92)';
+      ctx.fillRect(bp.x - bw / 2, bp.y - bh, bw, bh);
+      ctx.fillStyle = 'rgba(254,240,138,0.85)';
+      var win = Math.max(2, bw * 0.14);
+      for (var wy2 = bp.y - bh + win; wy2 < bp.y - win; wy2 += win * 2.1) {
+        for (var wx2 = bp.x - bw / 2 + win * 0.7; wx2 < bp.x + bw / 2 - win; wx2 += win * 1.9) {
+          ctx.fillRect(wx2, wy2, win * 0.8, win * 0.8);
+        }
+      }
+    }
+
+    // 跑道
+    drawRunway();
+
+    // 云
+    for (var c = 0; c < clouds.length; c++) {
+      var cl = clouds[c];
+      // 云随飞机位置循环，保证一直有云
+      var cdx = cl.x - S.x, cdz = cl.z - S.z;
+      if (cdx > 1200) cl.x -= 2400; if (cdx < -1200) cl.x += 2400;
+      if (cdz > 1200) cl.z -= 2400; if (cdz < -1200) cl.z += 2400;
+      var cp = project(cl.x, cl.y, cl.z);
+      if (!cp || cp.fwd > 1300) continue;
+      var cs = clamp(cl.s * cp.scale, 2, 260);
+      ctx.fillStyle = 'rgba(255,255,255,0.88)';
+      ctx.beginPath();
+      ctx.ellipse(cp.x, cp.y, cs, cs * 0.36, 0, 0, Math.PI * 2);
+      ctx.ellipse(cp.x - cs * 0.55, cp.y + cs * 0.08, cs * 0.62, cs * 0.28, 0, 0, Math.PI * 2);
+      ctx.ellipse(cp.x + cs * 0.55, cp.y + cs * 0.08, cs * 0.62, cs * 0.28, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 圆环（远的先画）
+    var sorted = S.ringsList.slice().sort(function (a, b2) {
+      var da = (a.x - S.x) * (a.x - S.x) + (a.z - S.z) * (a.z - S.z);
+      var db = (b2.x - S.x) * (b2.x - S.x) + (b2.z - S.z) * (b2.z - S.z);
+      return db - da;
+    });
+    for (var ri = 0; ri < sorted.length; ri++) {
+      var r = sorted[ri];
+      var rp = project(r.x, r.y, r.z);
+      if (!rp) continue;
+      var rr = clamp(r.r * rp.scale, 2, Math.max(W, H));
+      var pulse = 1 + Math.sin(S.elapsed * 5 + ri) * 0.05;
+      ctx.save();
+      ctx.shadowColor = 'rgba(251,191,36,0.95)';
+      ctx.shadowBlur = clamp(rr * 0.35, 4, 40);
+      ctx.strokeStyle = r.passed ? 'rgba(148,163,184,0.5)' : 'hsl(' + r.hue + ',100%,58%)';
+      ctx.lineWidth = clamp(rr * 0.13, 2, 26);
+      ctx.beginPath(); ctx.arc(rp.x, rp.y, rr * pulse, 0, Math.PI * 2); ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = clamp(rr * 0.045, 1, 8);
+      ctx.beginPath(); ctx.arc(rp.x, rp.y, rr * pulse, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
+      // 距离提示（最近的环）
+      if (ri === sorted.length - 1 && !r.passed && rp.fwd > 30) {
+        ctx.fillStyle = 'rgba(255,255,255,0.92)';
+        ctx.font = 'bold ' + clamp(rr * 0.32, 11, 22) + 'px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(Math.round(rp.fwd) + 'm', rp.x, rp.y - rr - 8);
+      }
+    }
+
+    ctx.restore(); // 还原滚转
+
+    drawPlane();
+    if (S.mode === 'fly' || S.mode === 'end') drawHUD();
+  }
+
+  function drawRunway() {
+    var corners = [
+      project(-RUNWAY.halfW, 0, RUNWAY.z0), project(RUNWAY.halfW, 0, RUNWAY.z0),
+      project(RUNWAY.halfW, 0, RUNWAY.z1), project(-RUNWAY.halfW, 0, RUNWAY.z1)
+    ];
+    // 近端在身后时用更近的可见段兜底：逐段画
+    var seg = 30;
+    for (var z = RUNWAY.z0; z < RUNWAY.z1; z += seg) {
+      var a = project(-RUNWAY.halfW, 0, z), b = project(RUNWAY.halfW, 0, z);
+      var c = project(RUNWAY.halfW, 0, z + seg), d = project(-RUNWAY.halfW, 0, z + seg);
+      if (!a || !b || !c || !d) continue;
+      ctx.fillStyle = '#334155';
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(c.x, c.y); ctx.lineTo(d.x, d.y);
+      ctx.closePath(); ctx.fill();
+      // 中线虚线
+      if ((Math.round(z / seg) % 2) === 0) {
+        var m1 = project(-1.2, 0, z + 4), m2 = project(1.2, 0, z + 4);
+        var m3 = project(1.2, 0, z + seg - 4), m4 = project(-1.2, 0, z + seg - 4);
+        if (m1 && m2 && m3 && m4) {
+          ctx.fillStyle = '#f8fafc';
+          ctx.beginPath();
+          ctx.moveTo(m1.x, m1.y); ctx.lineTo(m2.x, m2.y); ctx.lineTo(m3.x, m3.y); ctx.lineTo(m4.x, m4.y);
+          ctx.closePath(); ctx.fill();
+        }
+      }
+      // 边线
+      ctx.strokeStyle = 'rgba(248,250,252,0.9)';
+      ctx.lineWidth = clamp(0.5 * a.scale, 1, 5);
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(d.x, d.y); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(b.x, b.y); ctx.lineTo(c.x, c.y); ctx.stroke();
+    }
+    void corners;
+  }
+
+  function drawPlane() {
+    // 第三人称小飞机（屏幕下方中央，随滚转倾斜）
+    var cx = W / 2, cy = H * 0.78 + Math.sin(S.pitch) * 26;
+    var s = clamp(Math.min(W, H) * 0.0016, 0.55, 1.15);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(clamp(S.roll * 0.85, -1, 1));
+    ctx.scale(s, s);
+    // 机翼
+    ctx.fillStyle = '#e2e8f0';
+    ctx.beginPath();
+    ctx.moveTo(-118, 16); ctx.lineTo(-26, -4); ctx.lineTo(26, -4); ctx.lineTo(118, 16);
+    ctx.lineTo(104, 30); ctx.lineTo(24, 14); ctx.lineTo(-24, 14); ctx.lineTo(-104, 30);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(-118, 14, 26, 8); ctx.fillRect(92, 14, 26, 8);
+    // 机身
+    var body = ctx.createLinearGradient(0, -52, 0, 44);
+    body.addColorStop(0, '#ffffff'); body.addColorStop(1, '#cbd5e1');
+    ctx.fillStyle = body;
+    ctx.beginPath();
+    ctx.moveTo(0, -56);
+    ctx.quadraticCurveTo(17, -30, 15, 8);
+    ctx.quadraticCurveTo(14, 34, 7, 46);
+    ctx.lineTo(-7, 46);
+    ctx.quadraticCurveTo(-14, 34, -15, 8);
+    ctx.quadraticCurveTo(-17, -30, 0, -56);
+    ctx.fill();
+    // 驾驶舱
+    ctx.fillStyle = '#0ea5e9';
+    ctx.beginPath(); ctx.ellipse(0, -26, 9, 16, 0, 0, Math.PI * 2); ctx.fill();
+    // 尾翼
+    ctx.fillStyle = '#0284c7';
+    ctx.beginPath();
+    ctx.moveTo(-40, 44); ctx.lineTo(-8, 32); ctx.lineTo(8, 32); ctx.lineTo(40, 44);
+    ctx.lineTo(34, 52); ctx.lineTo(-34, 52);
+    ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(0, 30); ctx.lineTo(6, 50); ctx.lineTo(-6, 50);
+    ctx.closePath(); ctx.fill();
+    // 螺旋桨残影
+    if (S.throttle > 0.03 && S.mode === 'fly') {
+      ctx.strokeStyle = 'rgba(255,255,255,' + (0.16 + S.throttle * 0.25) + ')';
+      ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.ellipse(0, -54, 34, 7, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function panel(x, y, w, h) {
+    ctx.fillStyle = 'rgba(8,25,50,0.58)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+    ctx.lineWidth = 1;
+    var r = 10;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+  }
+
+  function drawHUD() {
+    var top = 12 + (window.innerHeight > window.innerWidth ? 6 : 0);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+
+    // 左上：分数/时间/连击
+    panel(12, top, 168, 92);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 24px sans-serif';
+    ctx.fillText('分数 ' + S.score, 24, top + 32);
+    ctx.font = '15px sans-serif';
+    ctx.fillStyle = S.timeLeft < 15 ? '#fca5a5' : '#dbeafe';
+    ctx.fillText('⏱ ' + Math.ceil(Math.max(0, S.timeLeft)) + ' 秒', 24, top + 56);
+    ctx.fillStyle = '#fde68a';
+    ctx.fillText('⭕ ' + S.rings + ' 环' + (S.combo > 1 ? ' · ' + S.combo + ' 连击' : ''), 24, top + 80);
+
+    // 顶部中央：航向带
+    var hw = Math.min(300, W * 0.44), hx = W / 2 - hw / 2;
+    panel(hx, top, hw, 40);
+    var headingDeg = ((S.heading / DEG) % 360 + 360) % 360;
+    var dirs = ['北', '东北', '东', '东南', '南', '西南', '西', '西北'];
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 17px sans-serif';
+    ctx.fillText('🧭 ' + dirs[Math.round(headingDeg / 45) % 8] + ' ' + Math.round(headingDeg) + '°', W / 2, top + 27);
+    // 刻度
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+    for (var t = -4; t <= 4; t++) {
+      var tx = W / 2 + t * (hw / 10) - ((headingDeg % 15) / 15) * (hw / 10);
+      ctx.beginPath(); ctx.moveTo(tx, top + 33); ctx.lineTo(tx, top + 38); ctx.stroke();
+    }
+    ctx.fillStyle = '#fbbf24';
+    ctx.beginPath();
+    ctx.moveTo(W / 2 - 6, top + 2); ctx.lineTo(W / 2 + 6, top + 2); ctx.lineTo(W / 2, top + 10);
+    ctx.closePath(); ctx.fill();
+
+    // 右上（静音键下方）：速度/高度/油门
+    var rx = W - 150 - 12, ry = top + 52;
+    panel(rx, ry, 150, 92);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = S.speed < 24 && S.airborne ? '#fca5a5' : '#fff';
+    ctx.font = 'bold 19px sans-serif';
+    ctx.fillText('速度 ' + Math.round(S.speed * 3.6) + ' km/h', rx + 12, ry + 28);
+    ctx.fillStyle = '#fff';
+    ctx.fillText('高度 ' + Math.max(0, Math.round(S.y)) + ' m', rx + 12, ry + 54);
+    ctx.font = '14px sans-serif';
+    ctx.fillStyle = '#dbeafe';
+    ctx.fillText('油门 ' + Math.round(S.throttle * 100) + '%', rx + 12, ry + 78);
+    // 油门条
+    ctx.fillStyle = 'rgba(255,255,255,0.25)';
+    ctx.fillRect(rx + 66, ry + 66, 72, 9);
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(rx + 66, ry + 66, 72 * S.throttle, 9);
+
+    // 姿态仪（左下摇杆上方）
+    var ax = 74, ay = H - 236, ar = 42;
+    if (H > 520) {
+      ctx.save();
+      ctx.beginPath(); ctx.arc(ax, ay, ar, 0, Math.PI * 2); ctx.clip();
+      ctx.translate(ax, ay);
+      ctx.rotate(clamp(-S.roll, -1.2, 1.2));
+      var pitchOff = clamp(Math.sin(S.pitch) * ar * 1.4, -ar, ar);
+      ctx.fillStyle = '#38bdf8'; ctx.fillRect(-ar * 1.6, -ar * 1.6 + pitchOff, ar * 3.2, ar * 1.6);
+      ctx.fillStyle = '#b45309'; ctx.fillRect(-ar * 1.6, pitchOff, ar * 3.2, ar * 1.6);
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(-ar * 1.6, pitchOff); ctx.lineTo(ar * 1.6, pitchOff); ctx.stroke();
+      ctx.restore();
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(ax, ay, ar, 0, Math.PI * 2); ctx.stroke();
+      // 固定飞机标记
+      ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(ax - 24, ay); ctx.lineTo(ax - 8, ay); ctx.lineTo(ax, ay + 6); ctx.lineTo(ax + 8, ay); ctx.lineTo(ax + 24, ay);
+      ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.font = '11px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('姿态仪', ax, ay + ar + 15);
+    }
+
+    // 中央消息/警告
+    ctx.textAlign = 'center';
+    if (S.msgT > 0 && S.msg) {
+      ctx.font = 'bold ' + clamp(W * 0.045, 17, 26) + 'px sans-serif';
+      ctx.fillStyle = 'rgba(8,25,50,0.55)';
+      var mw = ctx.measureText(S.msg).width + 36;
+      panel(W / 2 - mw / 2, H * 0.2, mw, 44);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText(S.msg, W / 2, H * 0.2 + 30);
+    }
+    if (S.warn && S.mode === 'fly') {
+      ctx.font = 'bold ' + clamp(W * 0.04, 15, 22) + 'px sans-serif';
+      ctx.fillStyle = (S.elapsed * 2 % 1 < 0.65) ? '#fecaca' : '#ef4444';
+      ctx.fillText(S.warn, W / 2, H * 0.2 + 78);
+    }
+    // 准星
+    ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(W / 2 - 16, H * 0.46); ctx.lineTo(W / 2 - 5, H * 0.46);
+    ctx.moveTo(W / 2 + 5, H * 0.46); ctx.lineTo(W / 2 + 16, H * 0.46);
+    ctx.moveTo(W / 2, H * 0.46 - 11); ctx.lineTo(W / 2, H * 0.46 - 4);
+    ctx.stroke();
+  }
+
+  // ---------- 界面流程 ----------
+  var startScreen = document.getElementById('startScreen');
+  var endScreen = document.getElementById('endScreen');
+  document.getElementById('bestLine').textContent = '最高分：' + best;
+
+  function startGame() {
+    initAudio();
+    S = newGame();
+    S.mode = 'fly';
+    ensureRings();
+    setThrottle(0);
+    startScreen.classList.add('hidden');
+    endScreen.classList.add('hidden');
+    S.msg = '推油门加速，速度够了拉起机头！'; S.msgT = 3;
+  }
+  function showEnd() {
+    document.getElementById('endTitle').textContent = S.landed ? '🛬 成功降落！' : '💥 飞行结束';
+    document.getElementById('endDetail').innerHTML =
+      S.endReason + '<br>本局分数 <b>' + S.score + '</b> · 穿环 ' + S.rings + ' 个 · 最高连击 ' + S.maxCombo;
+    document.getElementById('endBest').textContent = '最高分：' + best + (S.score >= best && S.score > 0 ? '（新纪录！）' : '');
+    endScreen.classList.remove('hidden');
+  }
+  document.getElementById('startBtn').addEventListener('click', startGame);
+  document.getElementById('againBtn').addEventListener('click', startGame);
+  setThrottle(0);
+
+  // ---------- 主循环 ----------
+  var lastTs = 0;
+  function frame(ts) {
+    var dt = lastTs ? clamp((ts - lastTs) / 1000, 0, 0.05) : 0.016;
+    lastTs = ts;
+    try {
+      step(dt);
+      draw();
+    } catch (e) {
+      // 单帧异常不让游戏整体死掉：重置变换后下一帧继续
+      try { ctx.setTransform(1, 0, 0, 1, 0, 0); } catch (e2) {}
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // 测试钩子（不影响游玩）
+  window.MuseFlight = {
+    getState: function () { return S; },
+    start: startGame,
+    step: step,
+    setThrottle: setThrottle,
+    keys: keys,
+    spawnRingAt: function (x, y, z) { S.ringsList.push({ x: x, y: y, z: z, r: 16, passed: false, prevFwd: null, hue: 50 }); }
+  };
+})();
+</script>
+</body>
+</html>
