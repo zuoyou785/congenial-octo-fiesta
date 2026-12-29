@@ -43,7 +43,7 @@
       <button id="shareBtn" class="ghost" hidden>复制成绩去分享</button>
     </div>
   </div>
-  <footer>Cameron × Muse 制作 · 免费小游戏 · 不收集个人信息</footer>
+  <footer>Cameron × Muse 制作 · 免费小游戏 · v4</footer>
 </div>
 <script>
 (function(){
@@ -157,7 +157,7 @@
       if(moving.x<0){moving.x=0;dir=1;}
     }
     blocks.forEach(function(b){var sy=baseY()-b.y*BLOCK_H+cameraY;if(sy>-50&&sy<H+50)drawBlock(b,sy);});
-    falling=falling.filter(function(f){f.vy+=.55*dt;f.y-=f.vy/BLOCK_H;f.rot+=.02*dt;var sy=baseY()-f.y*BLOCK_H+cameraY;ctx.save();try{ctx.translate(f.x+f.w/2,sy+15);ctx.rotate(f.rot);ctx.translate(-f.w/2,-15);drawBlock({x:0,w:f.w,c:f.c},0);}finally{ctx.restore();}return sy<H+80;});
+    falling=falling.filter(function(f){f.vy+=.55*dt;f.y-=f.vy/BLOCK_H;var sy=baseY()-f.y*BLOCK_H+cameraY;ctx.globalAlpha=.85;drawBlock(f,sy);ctx.globalAlpha=1;return sy<H+80;});
     if(moving&&(state==='playing'||state==='ready'))drawBlock(moving,baseY()-moving.y*BLOCK_H+cameraY);
   }
   reset();requestAnimationFrame(frame);
